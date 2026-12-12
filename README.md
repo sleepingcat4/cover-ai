@@ -33,3 +33,17 @@ Generation is submitted once, without blind POST retries that could consume cred
 These are undocumented website endpoints. The request contract and failure handling were observed live. Successful result shape, audio downloads and uploads still need end-to-end live confirmation when generation works. The client does not invent an unobserved lookup endpoint. Models, authentication requirements, credit costs and response shapes can change.
 
 The sample uses original 1860 Kalinka lyrics by Ivan Larionov (1830–1889) for a new arrangement. It does not imitate a named performer's voice. Use supplied or otherwise permitted lyrics for additional jobs. No blanket license is asserted for generated audio or third-party lyrics.
+
+## APIMart alternative (paid third-party service)
+
+`apimart_generate.py` follows the provider's current documentation at https://apimart.ai/model/flow-music, rather than the mismatched image-generation Python example in the linked community repository. Submission is `POST /v1/music/generations`; task polling is `GET /v1/music/tasks/{task_id}`. Submission returns `data[0].task_id`; completed audio is in `data.result.music[].audio_url`.
+
+Set `APIMART_API_KEY` in your local environment. This is separate from your Flow Music login. The provider currently lists roughly $0.06–$0.08 per generation depending on account tier, subject to change. No paid call has been made or successful APIMart generation verified in this project.
+
+```sh
+python apimart_generate.py examples/kalinka.json --submit --length 120 --upload teamsleeping/AI-Cover
+# Resume without another paid submission:
+python apimart_generate.py examples/kalinka.json --resume-task SAVED_TASK_ID --upload teamsleeping/AI-Cover
+```
+
+This path reuses ffprobe audio validation, checksum metadata and verified HF upload. `--submit` permits exactly one POST; network/submission failures are never blindly retried. Task IDs are saved immediately after a valid submission response. Provider results expire, so download promptly. No payment, balance top-up, or signup is automated.

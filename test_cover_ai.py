@@ -27,3 +27,10 @@ class ClientTests(unittest.TestCase):
     def test_only_explicit_audio_urls(self):
         self.assertEqual(audio_candidates({'url':'https://example.com/image.jpg','nested':{'audio_url':'https://example.com/test.m4a'}}),['https://example.com/test.m4a'])
 if __name__=='__main__':unittest.main()
+
+class APIMartTests(unittest.TestCase):
+    def test_documented_task_response(self):
+        from apimart_generate import task_id_from
+        self.assertEqual(task_id_from({'data':[{'task_id':'task_123'}]}),'task_123')
+        with self.assertRaises(ValueError):
+            task_id_from({'data':{'id':'wrong-shape'}})
