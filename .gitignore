@@ -1,0 +1,8 @@
+.DS_Store
+.venv/
+__pycache__/
+.env
+*.har
+cookies*.json
+.session/
+outputs/
