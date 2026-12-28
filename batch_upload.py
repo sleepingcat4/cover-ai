@@ -90,7 +90,7 @@ Original Lyria 4 songs generated through Flow Music from broad themes in our [Im
 
 Listen in the viewer and explore the exact prompt, generated lyrics, and source lyrics behind each brief. Every result includes source attribution, the lyric hash, audio checksum and duration. Source lyrics are included with the dataset owner's explicit authorization and retain their existing rights.
 
-Inputs are unique and languages are balanced where possible; scarce languages have fewer songs. Language labels are machine inferred. Broad themes are estimated by a multilingual text encoder and may be less reliable for rare languages. The first pilot used a manually written brief.
+Inputs are unique and source languages are balanced where possible; scarce languages have fewer songs. The language column is the source's machine-inferred label, not an independently verified audio-language label. Broad themes are estimated by a multilingual text encoder and may be less reliable for rare languages. The first pilot used a manually written brief.
 
 These are theme-inspired originals. Briefs request new wording, melodies and arrangements rather than recreations of the source recordings. No blanket license is granted for source text or generated audio. Historical unsuccessful generation records remain available for transparency.
 

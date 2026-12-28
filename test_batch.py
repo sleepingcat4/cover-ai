@@ -51,6 +51,15 @@ class BatchSafetyTests(unittest.TestCase):
         self.claim()
         response=self.claim(worker=str(uuid.uuid4()))
         self.assertEqual(response['phase'],'another_browser_active');self.assertIsNone(response['job'])
+    def test_explicit_rate_limit_waits_then_reuses_reserved_request(self):
+        job=self.claim()['job'];call=str(uuid.uuid4())
+        self.c.action('/event',{'id':job['id'],'state':'plan_submitting','plan_call_id':call})
+        self.c.action('/event',{'id':job['id'],'state':'rate_limited','resume_state':'claimed','retry_after':90})
+        self.assertIsNone(self.claim()['job'])
+        self.c.put('retry_at',0);self.c.db.commit()
+        resumed=self.claim()['job']
+        self.assertEqual(resumed['id'],job['id']);self.assertEqual(resumed['plan_call_id'],call)
+        self.assertEqual(resumed['state'],'claimed');self.assertEqual(self.c.status()['credits_reserved'],5)
     def test_reverse_state_transition_cannot_charge_again(self):
         job=self.claim()['job']
         self.c.action('/event',{'id':job['id'],'state':'plan_submitting','plan_call_id':str(uuid.uuid4())})

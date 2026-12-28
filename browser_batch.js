@@ -1,14 +1,16 @@
 /* Browser-resident Flow client. Authentication stays inside Flow's own SDK. */
 (() => {
   if (window.sleepingAiBatch?.running) return;
+  const previousWorker = window.sleepingAiBatch?.worker;
   const bridge = 'http://127.0.0.1:19451';
   const sessionId = location.pathname.split('/')[2];
   if (!sessionId) throw Error('Open the intended Flow session before starting the batch.');
   let requireModule;
   window.webpackChunk_N_E.push([[Date.now()], {}, r => requireModule = r]);
   const authClient = requireModule(26576).S();
-  const state = window.sleepingAiBatch = {running:true, active:0, successes:0, failures:0, phase:'starting', worker:crypto.randomUUID()};
+  const state = window.sleepingAiBatch = {running:true, active:0, successes:0, failures:0, phase:'starting', worker:previousWorker||crypto.randomUUID()};
   const inflight = new Set();
+  let submitChain=Promise.resolve(), nextSubmitAt=0;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function local(path, data) {
     const r = await fetch(bridge + path, {method:'POST', headers:{'Content-Type':'application/json'},
@@ -24,7 +26,15 @@
       headers:{Authorization:'Bearer '+a.data.session.access_token,
                ...(body === undefined ? {} : {'Content-Type':'application/json'})},
       ...(body === undefined ? {} : {body:JSON.stringify(body)})});
-    if (!r.ok) throw new Error('Flow HTTP '+r.status);
+    if (!r.ok) {
+      const error=Object.assign(new Error('Flow HTTP '+r.status),{status:r.status});
+      if(r.status===429) {
+        const header=r.headers.get('Retry-After');
+        error.retryAfter=Math.max(90,Number(header)||((Date.parse(header)-Date.now())/1000)||0);
+        nextSubmitAt=Math.max(nextSubmitAt,Date.now()+error.retryAfter*1000);
+      }
+      throw error;
+    }
     return r;
   }
   async function balance() {
@@ -33,6 +43,7 @@
   async function event(job, changes) {
     const r=await local('/event', {id:job.id, ...changes});
     if (r.stop) throw Object.assign(Error(r.stop),{alreadyFailed:true});
+    Object.assign(job,changes);
     return r;
   }
   async function toolResult(jobId, callId) {
@@ -76,14 +87,19 @@
       // Persist the intent before the paid request, preventing duplicate POSTs after restart.
       if (job.state===step+'_submitting') throw Error('Ambiguous submission requires reconciliation');
       const callId=job[callKey]||crypto.randomUUID();
-      await event(job,{state:step+'_submitting',[callKey]:callId});
-      job[callKey]=callId;
-      const r=await api('/mono/tool-call',{
+      const send=submitChain.then(async()=>{
+        while(Date.now()<nextSubmitAt) await sleep(Math.min(6000,nextSubmitAt-Date.now()));
+        nextSubmitAt=Date.now()+6000;
+        await event(job,{state:step+'_submitting',[callKey]:callId});
+        return api('/mono/tool-call',{
         conversation_id:sessionId,
         part:{tool_name:toolName,args,part_kind:'tool-call',tool_call_id:callId},
         client_context:{current_song_id:null,song_queue:[],selected_model:'Lyria 4',
           lyrics_id_map:{},ghostwriter_version:'standard',onboarding_variant:null,
           client_platform:'web',supports_ab_comparison:false}});
+      });
+      submitChain=send.catch(()=>{});
+      const r=await send;
       const receipt=await r.json();
       if (!receipt.job_id) throw Error('Submission returned no job ID');
       await event(job,{state:step+'_accepted',[jobKey]:receipt.job_id});
@@ -134,6 +150,14 @@
           state.active++;
           run(job).catch(async error=>{
             state.failures++;
+            if(error.status===429) {
+              let resume=job.state;
+              if(resume==='plan_submitting') resume='claimed';
+              if(resume==='render_submitting') resume='plan_ready';
+              try {await event(job,{state:'rate_limited',resume_state:resume,retry_after:error.retryAfter||90,error:'Flow rate limit; waiting before retry'});}
+              catch {state.running=false;}
+              return;
+            }
             const ambiguous=/Ambiguous|timeout|missing|no job ID|HTTP|Failed to fetch/i.test(error.message);
             try { if(!error.alreadyFailed) await event(job,{state:ambiguous?'needs_reconciliation':'failed',error:error.message}); }
             catch { state.running=false; }

@@ -201,6 +201,8 @@ def main(args):
             language = langcodes.Language.get(row['language']).display_name('en')
         except Exception:
             language = row['language']
+        # fastText's Wikipedia-derived `als` label is Alemannic, not ISO 639-3 Tosk Albanian.
+        if row['language']=='als':language='Alemannic German (Swiss German)'
         style = STYLES[int(row['lyric_sha256'][:8],16)%len(STYLES)]
         title = 'Imagination '+row['language'].upper()+' '+row['id'].split(':')[-1]
         prompt = (f'Create a fully original song. Title: {title}. Sing in {language} '

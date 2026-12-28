@@ -40,7 +40,11 @@ class Coordinator:
             active=sum(counts.get(k,0) for k in ACTIVE)
             recent=self.db.execute("SELECT updated_at FROM jobs WHERE state IN ('ready','uploading','uploaded') AND ordinal>0 ORDER BY updated_at DESC LIMIT 100").fetchall()
             stamps=[r[0] for r in recent]
-            rate=(len(stamps)-1)*3600/(max(stamps)-min(stamps)) if len(stamps)>=3 and max(stamps)>min(stamps) else 0
+            first=self.db.execute('SELECT min(claimed_at) FROM jobs WHERE ordinal>0').fetchone()[0]
+            completed=done+ready-1
+            rate=completed*3600/(time.time()-first) if first and completed>=3 and time.time()>first else 0
+            if len(stamps)>=100 and max(stamps)>min(stamps):
+                rate=(len(stamps)-1)*3600/(max(stamps)-min(stamps))
             terminal=done+counts.get('failed',0)
             phase=m.get('phase','preparing_prompts')
             if terminal>=target and not active and not ready:
@@ -49,6 +53,8 @@ class Coordinator:
                 phase='needs_reconciliation'
             elif active and time.time()-m.get('browser_seen',0)>120:
                 phase='browser_disconnected'
+            elif phase=='budget_exhausted' and (active or ready):
+                phase='draining'
             return {'phase':phase,'updated_at':time.time(),'target':target,'uploaded':done,
                     'generated':done+ready,'active':active,'failed':counts.get('failed',0),
                     'needs_reconciliation':counts.get('needs_reconciliation',0),
@@ -72,7 +78,9 @@ class Coordinator:
                     return {'phase':'another_browser_active','job':None}
                 self.put('browser_worker',worker)
                 self.put('latest_balance',balance);self.put('browser_seen',time.time())
-                if phase not in {'ready','generating'}:
+                if phase=='source_cooldown' and time.time()>=m.get('retry_at',0):
+                    phase='generating';self.put('phase',phase)
+                if phase not in {'ready','generating','budget_exhausted'}:
                     self.db.commit();return {'phase':phase,'job':None}
                 if self.db.execute("SELECT count(*) FROM jobs WHERE state='needs_reconciliation'").fetchone()[0]:
                     self.db.commit();return {'phase':'needs_reconciliation','job':None}
@@ -87,6 +95,14 @@ class Coordinator:
                         result['title']='Imagination '+pending['language'].upper()+' '+pending['id'].split(':')[-1]
                         self.db.commit()
                         return {'phase':'resuming','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id']}}
+                limited=self.db.execute("SELECT * FROM jobs WHERE state='rate_limited' ORDER BY ordinal LIMIT 1").fetchone()
+                if limited and active<m['concurrency']:
+                    resume=m.get('retry_state:'+limited['id'],'claimed')
+                    self.db.execute('UPDATE jobs SET state=?,updated_at=? WHERE id=?',(resume,time.time(),limited['id']))
+                    result=dict(limited);result['state']=resume
+                    result['title']='Imagination '+limited['language'].upper()+' '+limited['id'].split(':')[-1]
+                    self.db.commit()
+                    return {'phase':'resuming','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id']}}
                 reserved=self.db.execute('SELECT coalesce(sum(reserved_credits),0) FROM jobs').fetchone()[0]
                 spent=max(m['initial_balance']-balance,reserved)
                 if balance<5 or spent+5>m['budget']:
@@ -109,13 +125,20 @@ class Coordinator:
                 if not row:raise ValueError('Unknown job')
                 state=data.get('state')
                 allowed={
-                    'claimed':{'plan_submitting'},'plan_submitting':{'plan_accepted','failed','needs_reconciliation'},
-                    'plan_accepted':{'plan_ready','failed','needs_reconciliation'},
-                    'plan_ready':{'render_submitting','failed','needs_reconciliation'},
-                    'render_submitting':{'render_accepted','failed','needs_reconciliation'},
-                    'render_accepted':{'rendering','failed','needs_reconciliation'},
-                    'rendering':{'ready','failed','needs_reconciliation'}}
+                    'claimed':{'plan_submitting'},'plan_submitting':{'plan_accepted','failed','needs_reconciliation','rate_limited'},
+                    'plan_accepted':{'plan_ready','failed','needs_reconciliation','rate_limited'},
+                    'plan_ready':{'render_submitting','failed','needs_reconciliation','rate_limited'},
+                    'render_submitting':{'render_accepted','failed','needs_reconciliation','rate_limited'},
+                    'render_accepted':{'rendering','failed','needs_reconciliation','rate_limited'},
+                    'rendering':{'ready','failed','needs_reconciliation','rate_limited'}}
                 if state not in allowed.get(row['state'],set()):raise ValueError('Invalid state transition')
+                if state=='rate_limited':
+                    resume=data.get('resume_state')
+                    if resume not in ACTIVE or resume in {'plan_submitting','render_submitting'}:raise ValueError('Invalid retry state')
+                    wait=max(90,min(86400,float(data.get('retry_after',90))))
+                    self.put('retry_state:'+row['id'],resume)
+                    self.put('retry_at',max(self.meta().get('retry_at',0),time.time()+wait))
+                    self.put('phase','source_cooldown')
                 if data.get('plan'):
                     plan=data['plan'];lyrics=plan.get('lyrics','')
                     if not isinstance(lyrics,str) or not lyrics.strip():raise ValueError('Original lyrics missing')
