@@ -92,17 +92,19 @@ class Coordinator:
                             self.db.execute("UPDATE jobs SET state='needs_reconciliation',error='Submission interrupted before job receipt' WHERE id=?",(pending['id'],))
                             self.db.commit();return {'phase':'needs_reconciliation','job':None}
                         result=dict(pending)
+                        result['task_id']=json.loads(result['analysis']).get('render_receipt',{}).get('task_id')
                         result['title']='Imagination '+pending['language'].upper()+' '+pending['id'].split(':')[-1]
                         self.db.commit()
-                        return {'phase':'resuming','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id']}}
+                        return {'phase':'resuming','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id','task_id']}}
                 limited=self.db.execute("SELECT * FROM jobs WHERE state='rate_limited' ORDER BY ordinal LIMIT 1").fetchone()
                 if limited and active<m['concurrency']:
                     resume=m.get('retry_state:'+limited['id'],'claimed')
                     self.db.execute('UPDATE jobs SET state=?,updated_at=? WHERE id=?',(resume,time.time(),limited['id']))
                     result=dict(limited);result['state']=resume
+                    result['task_id']=json.loads(result['analysis']).get('render_receipt',{}).get('task_id')
                     result['title']='Imagination '+limited['language'].upper()+' '+limited['id'].split(':')[-1]
                     self.db.commit()
-                    return {'phase':'resuming','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id']}}
+                    return {'phase':'resuming','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id','task_id']}}
                 reserved=self.db.execute('SELECT coalesce(sum(reserved_credits),0) FROM jobs').fetchone()[0]
                 spent=max(m['initial_balance']-balance,reserved)
                 if balance<5 or spent+5>m['budget']:
@@ -118,8 +120,9 @@ class Coordinator:
                 self.db.execute("UPDATE jobs SET state='claimed',claimed_at=?,updated_at=?,reserved_credits=5 WHERE id=? AND state='queued'",(now,now,row['id']))
                 self.put('phase','generating');self.db.commit()
                 result=dict(row)
+                result['task_id']=None
                 result.update(state='claimed',title='Imagination '+row['language'].upper()+' '+row['id'].split(':')[-1])
-                return {'phase':'generating','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id']}}
+                return {'phase':'generating','job':{k:result[k] for k in ['id','title','prompt','state','plan_call_id','plan_job_id','song_plan_id','render_call_id','render_job_id','clip_id','task_id']}}
             if path=='/event':
                 row=self.db.execute('SELECT * FROM jobs WHERE id=?',(data['id'],)).fetchone()
                 if not row:raise ValueError('Unknown job')
@@ -139,6 +142,11 @@ class Coordinator:
                     self.put('retry_state:'+row['id'],resume)
                     self.put('retry_at',max(self.meta().get('retry_at',0),time.time()+wait))
                     self.put('phase','source_cooldown')
+                if data.get('receipt'):
+                    raw=data['receipt'];receipt={k:raw[k] for k in ['task_id','operation_id','clip_id','song_plan_id'] if raw.get(k)}
+                    if receipt.get('clip_id')!=data.get('clip_id'):raise ValueError('Unrelated render receipt')
+                    for value in receipt.values():uuid.UUID(value)
+                    self.db.execute('UPDATE jobs SET analysis=json_set(analysis,\'$.render_receipt\',json(?)) WHERE id=?',(json.dumps(receipt),row['id']))
                 if data.get('plan'):
                     plan=data['plan'];lyrics=plan.get('lyrics','')
                     if not isinstance(lyrics,str) or not lyrics.strip():raise ValueError('Original lyrics missing')
@@ -197,7 +205,9 @@ def main(args):
             self.end_headers()
         def do_GET(self):
             if self.headers.get('Origin') not in ORIGINS:return self.send({},403)
-            if self.path=='/bootstrap.js':return self.send((Path(__file__).with_name('browser_batch.js')).read_bytes(),content_type='application/javascript')
+            if self.path=='/bootstrap.js':
+                base=Path(__file__).parent
+                return self.send((base/'flow_task_results.js').read_bytes()+b'\n'+(base/'browser_batch.js').read_bytes(),content_type='application/javascript')
             self.send({},404)
         def do_POST(self):
             origin=self.headers.get('Origin')

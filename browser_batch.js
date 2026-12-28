@@ -11,6 +11,7 @@
   const state = window.sleepingAiBatch = {running:true, active:0, successes:0, failures:0, phase:'starting', worker:previousWorker||crypto.randomUUID()};
   const inflight = new Set();
   let submitChain=Promise.resolve(), nextSubmitAt=0;
+  let historyCache=null,historyAt=0,historyPending=null;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function local(path, data) {
     const r = await fetch(bridge + path, {method:'POST', headers:{'Content-Type':'application/json'},
@@ -39,6 +40,16 @@
   }
   async function balance() {
     return (await (await api('/billing/credits')).json()).data.credits_remaining;
+  }
+  async function finalTask(job){
+    if(!historyCache || Date.now()-historyAt>45000){
+      if(!historyPending)historyPending=(async()=>{
+        historyCache=await (await api('/mono/conversations/'+sessionId)).json();
+        historyAt=Date.now();
+      })().finally(()=>{historyPending=null;});
+      await historyPending;
+    }
+    return window.SleepingFlowResults.taskSummary(historyCache,job.task_id,job.render_call_id);
   }
   async function event(job, changes) {
     const r=await local('/event', {id:job.id, ...changes});
@@ -122,7 +133,9 @@
       if (!output.clip_id) throw Error('No generated clip ID returned');
       await event(job,{state:'rendering',clip_id:output.clip_id,receipt:output});
       job.clip_id=output.clip_id;
+      job.task_id=output.task_id||output.operation_id;
     }
+    const pollingStarted=Date.now();
     const deadline=Date.now()+20*60*1000;
     while (Date.now()<deadline) {
       const response=await (await api('/clips',{clip_ids:[job.clip_id]})).json();
@@ -133,7 +146,14 @@
         await event(job,{state:'ready',clip:selected});
         state.successes++; return;
       }
-      if (clip?.duration?.status==='failed' || clip?.operation?.status==='failed') throw Error('Render failed');
+      if (['failed','error','cancelled'].includes(clip?.duration?.status) || clip?.operation?.status==='failed') throw Error('Render failed');
+      if(Date.now()-pollingStarted>=30000){
+        const outcome=await finalTask(job);
+        if(outcome && ['failed','cancelled'].includes(outcome.status)){
+          throw Object.assign(Error('Flow render '+outcome.status+': '+(outcome.errorStatus||'provider_failure')),
+                              {providerFailure:true});
+        }
+      }
       await sleep(12000);
     }
     throw Error('Render timeout; saved clip can be resumed without another submission');

@@ -11,7 +11,7 @@ A resumable pipeline that turns the broad themes of provided lyrics into origina
 1. Select unique lyrics from the provided local Imagination release, balancing languages where enough distinct inputs exist.
 2. Estimate broad themes with a multilingual text encoder and construct a non-quoting production brief. The estimates are automatic and may be less reliable for rare languages.
 3. Run Flow's song-plan and Lyria generation tools through the user's authenticated browser. Authentication stays inside Flow's own browser SDK.
-4. Save request identifiers before advancing. Interrupted submissions are paused for reconciliation instead of blindly resubmitting paid requests.
+4. Save request identifiers before advancing. Interrupted submissions are paused for reconciliation instead of blindly resubmitting paid requests. Definitive asynchronous task failures are recorded and skipped; repeated provider failures still pause the batch for attention.
 5. Download only the new clip returned by that request, validate it with `ffprobe`, and record its checksum.
 6. Upload batches of 10 songs, or flush a smaller batch after 10 minutes. Verify remote file sizes before marking a batch complete. Verified local audio caches can then be removed; source databases and provenance are retained.
 

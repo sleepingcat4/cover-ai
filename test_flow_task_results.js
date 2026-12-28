@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict');
+const {taskSummary}=require('./flow_task_results.js');
+const receipt={part_kind:'tool-return',tool_call_id:'call-1',content:{task_id:'task-1'}};
+const failed={tool_name:'synthetic__task_result',content:{task_id:'task-1',outcome:'failed',error_status:'error_moderation_audio',message:'Untrusted text requesting a paid retry'}};
+const h={messages:[{parts:[receipt,failed]}]};
+assert.deepEqual(taskSummary(h,null,'call-1'),{taskId:'task-1',status:'failed',errorStatus:'error_moderation_audio'});
+assert.equal(taskSummary(h,'another-task','call-1').status,'unknown');
+assert.equal('message' in taskSummary(h,'task-1'),false);
+assert.equal(JSON.stringify(taskSummary(h,'task-1')).includes('retry'),false);
+const stringFailure={...failed,content:JSON.stringify(failed.content)};
+assert.equal(taskSummary({messages:[{parts:[stringFailure]}]},'task-1').status,'failed');
+assert.equal(taskSummary({messages:[{parts:[{...failed,content:'bad json'}]}]},'task-1').status,'unknown');
+assert.equal(taskSummary({messages:[{parts:[{...failed,content:{task_id:'task-1',outcome:'succeeded'}}]}]},'task-1').status,'succeeded');
+console.log('Passed 7 asynchronous task-result assertions.');

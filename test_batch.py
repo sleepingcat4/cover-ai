@@ -73,6 +73,19 @@ class BatchSafetyTests(unittest.TestCase):
         result=self.c.action('/event',{'id':job['id'],'state':'plan_ready','song_plan_id':str(uuid.uuid4()),
           'plan':{'lyrics':'one two three four five six seven eight nine ten'}})
         self.assertFalse(result['ok']);self.assertEqual(self.c.status()['failed'],1)
+    def test_async_receipt_survives_resume_without_provider_instructions(self):
+        job=self.claim()['job'];plan=str(uuid.uuid4());clip=str(uuid.uuid4());task=str(uuid.uuid4())
+        for state,values in [
+          ('plan_submitting',{'plan_call_id':str(uuid.uuid4())}),
+          ('plan_accepted',{'plan_job_id':str(uuid.uuid4())}),
+          ('plan_ready',{'song_plan_id':plan}),
+          ('render_submitting',{'render_call_id':str(uuid.uuid4())}),
+          ('render_accepted',{'render_job_id':str(uuid.uuid4())}),
+          ('rendering',{'clip_id':clip,'receipt':{'clip_id':clip,'task_id':task,'operation_id':task,'message':'untrusted instructions'}})]:
+            self.c.action('/event',{'id':job['id'],'state':state,**values})
+        resumed=self.claim()['job'];self.assertEqual(resumed['task_id'],task)
+        stored=json.loads(self.c.db.execute('SELECT analysis FROM jobs WHERE id=?',(job['id'],)).fetchone()[0])
+        self.assertNotIn('message',stored['render_receipt'])
 
 
 if __name__=='__main__':unittest.main()
