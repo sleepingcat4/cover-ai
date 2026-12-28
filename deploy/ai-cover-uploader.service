@@ -1,0 +1,17 @@
+[Unit]
+Description=AI-Cover verified HF batch uploader
+After=network-online.target ai-cover-bridge.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/ai-cover-batch
+Environment=HF_HUB_DISABLE_PROGRESS_BARS=1
+ExecStart=/opt/imagination-rebuild/.venv312/bin/python -u /opt/ai-cover-batch/batch_upload.py --root /mnt/HC_Volume_107343856/ai-cover-batch --batch-size 10 --flush-seconds 600
+Restart=always
+RestartSec=15
+MemoryMax=1000M
+CPUQuota=100%
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

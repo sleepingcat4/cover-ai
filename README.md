@@ -1,49 +1,61 @@
-# cover-ai
+# AI-Cover
 
-Python pipeline for the internal Flow Music website API: submit supplied lyrics, read generation events, download and validate returned audio, and upload audio plus metadata to Hugging Face.
+**Sleeping AI · New music, traceable ideas.**
 
-## Live status
+A resumable pipeline that turns the broad themes of provided lyrics into original Lyria 4 songs, validates the returned audio, and publishes it with prompt and source provenance.
 
-On 12 December 2026 the website accepted the Kalinka generation request and returned a job ID, but the result stream ended with `tool_call_failure: Error while streaming parts`. No newly generated audio was returned. HTTP 200 on submission is not successful generation. The pipeline records failure and never substitutes the existing player's unrelated song.
+[Listen to the dataset](https://huggingface.co/datasets/teamsleeping/AI-Cover) · [Sleeping AI](https://www.sleeping-ai.com/)
+
+## How it works
+
+1. Select unique lyrics from the provided local Imagination release, balancing languages where enough distinct inputs exist.
+2. Estimate broad themes with a multilingual text encoder and construct a non-quoting production brief. The estimates are automatic and may be less reliable for rare languages.
+3. Run Flow's song-plan and Lyria generation tools through the user's authenticated browser. Authentication stays inside Flow's own browser SDK.
+4. Save request identifiers before advancing. Interrupted submissions are paused for reconciliation instead of blindly resubmitting paid requests.
+5. Download only the new clip returned by that request, validate it with `ffprobe`, and record its checksum.
+6. Upload batches of 10 songs, or flush a smaller batch after 10 minutes. Verify remote file sizes before marking a batch complete. Verified local audio caches can then be removed; source databases and provenance are retained.
+
+Each row contains the exact generation prompt, generated lyrics and audio, source title and artist, original source lyrics, language label, source ID and hash, analysis method, model, timestamps and audio checksum. Full source text is published only for the explicitly authorized corpus and destination. Source rights remain unchanged; no blanket license is asserted.
+
+## Components
+
+- `prepare_batch.py`: deterministic selection, language quotas and thematic briefs.
+- `batch_server.py`: SQLite queue, credit reservations, concurrency limits and an origin-restricted loopback bridge.
+- `browser_batch.js`: authenticated generation and result retrieval. It submits each paid step once and safely reconnects to existing result streams.
+- `batch_upload.py`: durable upload outbox, audio validation, HF verification and recoverable cache cleanup.
+- `mac_relay.py`: reconnecting SSH tunnel and an idle-sleep guard while the browser works.
+- `publish_theme_song.py`: publish a single already-generated clip with its prompt and authorized source provenance.
+
+The Telegram monitor receives aggregate counts only: preparation, generated/uploaded totals, active jobs, failures, reported credits and ETA. It receives no lyrics, cookies or access tokens.
 
 ## Run
 
-Python 3.10+ and `ffprobe` on PATH:
+Python 3.10+, `ffprobe`, an existing HF login on the processing server, and an authenticated Flow browser session are required.
 
 ```sh
-python3 -m venv .venv
-source .venv/bin/activate
 pip install -r requirements.txt
-python -m unittest -v
-python cover_ai.py examples/kalinka.json --conversation-id YOUR_SESSION_UUID --upload teamsleeping/AI-Cover
+python -m unittest -v test_batch test_cover_ai
+python prepare_batch.py --root /path/to/state --corpus /path/to/combined-parquet --target 1990
+python batch_server.py --root /path/to/state
+python batch_upload.py --root /path/to/state --batch-size 10
 ```
 
-Use a session ID from your Flow Music session URL. Website authentication uses your own session cookie in the `FLOWMUSIC_COOKIE` environment variable if required. Keep credentials local; never commit them or HAR captures. Audio downloads use a separate unauthenticated request. HF authentication uses the existing local login; the destination dataset must exist.
+The active release includes an already-uploaded pilot. To reproduce this particular selection, provide its verified request manifest as `pilot-request.json` in the state directory. Adapt the pilot constants for a separate experiment.
 
-Generation is submitted once, without blind POST retries that could consume credits twice. Resume a saved job's event stream using `--resume-job SAVED_JOB_UUID` with the same arguments.
-
-## Observed API
-
-- `POST https://www.flowmusic.app/__api/producer/tool-call` with the `audio__create_song` tool, sound prompt, lyrics ID, title, conversation ID and `client_context.lyrics_id_map`.
-- Submission returns `job_id`.
-- `GET /__api/messages/{job_id}/stream?last_id=...` returns SSE. Errors stop the run; explicit audio URL fields in result payloads are collected.
-- Audio is downloaded to temporary files, checked for truncation and validated using ffprobe, then checksummed with SHA-256.
-- Audio and metadata upload to `songs/{job_id}/`. Remote file sizes are verified. No cookies, request headers or HAR captures are published.
-
-These are undocumented website endpoints. The request contract and failure handling were observed live. Successful result shape, audio downloads and uploads still need end-to-end live confirmation when generation works. The client does not invent an unobserved lookup endpoint. Models, authentication requirements, credit costs and response shapes can change.
-
-The sample uses original 1860 Kalinka lyrics by Ivan Larionov (1830–1889) for a new arrangement. It does not imitate a named performer's voice. Use supplied or otherwise permitted lyrics for additional jobs. No blanket license is asserted for generated audio or third-party lyrics.
-
-## APIMart alternative (paid third-party service)
-
-`apimart_generate.py` follows the provider's current documentation at https://apimart.ai/model/flow-music, rather than the mismatched image-generation Python example in the linked community repository. Submission is `POST /v1/music/generations`; task polling is `GET /v1/music/tasks/{task_id}`. Submission returns `data[0].task_id`; completed audio is in `data.result.music[].audio_url`.
-
-Set `APIMART_API_KEY` in your local environment. This is separate from your Flow Music login. The provider currently lists roughly $0.06–$0.08 per generation depending on account tier, subject to change. No paid call has been made or successful APIMart generation verified in this project.
+On the Mac:
 
 ```sh
-python apimart_generate.py examples/kalinka.json --submit --length 120 --upload teamsleeping/AI-Cover
-# Resume without another paid submission:
-python apimart_generate.py examples/kalinka.json --resume-task SAVED_TASK_ID --upload teamsleeping/AI-Cover
+AICOVER_SSH_HOST=user@your-server python mac_relay.py
 ```
 
-This path reuses ffprobe audio validation, checksum metadata and verified HF upload. `--submit` permits exactly one POST; network/submission failures are never blindly retried. Task IDs are saved immediately after a valid submission response. Provider results expire, so download promptly. No payment, balance top-up, or signup is automated.
+Open the intended Flow session and load the prepared local worker from its console:
+
+```js
+fetch('http://127.0.0.1:19451/bootstrap.js')
+  .then(r => r.text())
+  .then(code => (0, eval)(code));
+```
+
+Chrome may request local-device connection permission. Keep the Flow tab and Mac running while generation is active. The server continues verification and uploads independently. The batch stops claiming new work when its credit allowance is reserved, after repeated provider failures, or when an interrupted submission needs reconciliation. Reported credit balances may settle later; reservations are conservative estimates, not billing receipts.
+
+The internal Flow API and webpack SDK module can change. This is a tested integration with the observed website version, not an official Flow API client. Older experimental clients remain in the repository as historical work and are not the current generation path.

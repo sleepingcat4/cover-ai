@@ -1,0 +1,16 @@
+[Unit]
+Description=AI-Cover loopback job bridge and monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/ai-cover-batch
+ExecStart=/opt/imagination-rebuild/.venv312/bin/python -u /opt/ai-cover-batch/batch_server.py --root /mnt/HC_Volume_107343856/ai-cover-batch
+Restart=always
+RestartSec=10
+MemoryMax=256M
+CPUQuota=30%
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
