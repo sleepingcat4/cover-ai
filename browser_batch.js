@@ -178,8 +178,9 @@
               catch {state.running=false;}
               return;
             }
-            const ambiguous=/Ambiguous|timeout|missing|no job ID|HTTP|Failed to fetch/i.test(error.message);
-            try { if(!error.alreadyFailed) await event(job,{state:ambiguous?'needs_reconciliation':'failed',error:error.message}); }
+            // Preserve receipts server-side, skip this input, and keep the queue moving.
+            // Never repeat an uncertain paid submission.
+            try { if(!error.alreadyFailed) await event(job,{state:'failed',error:error.message}); }
             catch { state.running=false; }
           }).finally(()=>{state.active--;inflight.delete(job.id);});
           await sleep(1500);

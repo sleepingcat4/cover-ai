@@ -5,11 +5,14 @@ import tempfile
 import time
 import unittest
 import uuid
+from unittest.mock import patch
+from types import SimpleNamespace
 from batch_server import Coordinator
 
 
 class BatchSafetyTests(unittest.TestCase):
     def setUp(self):
+        disk=patch('batch_server.shutil.disk_usage',return_value=SimpleNamespace(free=20*1024**3));disk.start();self.addCleanup(disk.stop)
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
         db=sqlite3.connect(self.root/'batch.sqlite')
         db.executescript('''CREATE TABLE jobs(id TEXT PRIMARY KEY,ordinal INTEGER,language TEXT,
@@ -45,8 +48,33 @@ class BatchSafetyTests(unittest.TestCase):
     def test_interrupted_post_is_never_resubmitted(self):
         job=self.claim()['job']
         self.c.action('/event',{'id':job['id'],'state':'plan_submitting','plan_call_id':str(uuid.uuid4())})
-        self.assertEqual(self.claim()['phase'],'needs_reconciliation')
-        self.assertEqual(self.c.status()['needs_reconciliation'],1)
+        next_job=self.claim()['job']
+        self.assertNotEqual(next_job['id'],job['id'])
+        self.assertEqual(self.c.status()['needs_reconciliation'],0)
+        failed=self.c.db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
+        self.assertEqual(failed['state'],'failed');self.assertEqual(failed['reserved_credits'],5)
+        self.assertIsNotNone(failed['plan_call_id'])
+    def test_old_browser_uncertain_event_does_not_block_queue(self):
+        job=self.claim()['job']
+        self.c.action('/event',{'id':job['id'],'state':'plan_submitting','plan_call_id':str(uuid.uuid4())})
+        self.c.action('/event',{'id':job['id'],'state':'needs_reconciliation','error':'Failed to fetch'})
+        self.assertEqual(self.c.status()['failed'],1)
+        self.assertEqual(self.c.status()['needs_reconciliation'],0)
+        self.assertNotEqual(self.claim()['job']['id'],job['id'])
+    def test_existing_paused_state_is_skipped_without_a_new_submission(self):
+        job=self.claim()['job']
+        self.c.db.execute("UPDATE jobs SET state='needs_reconciliation',error='Lost receipt' WHERE id=?",(job['id'],))
+        self.c.put('phase','provider_paused');self.c.db.commit()
+        self.assertNotEqual(self.claim()['job']['id'],job['id'])
+        self.assertEqual(self.c.status()['phase'],'generating')
+        self.assertEqual(self.c.status()['failed'],1)
+    def test_three_failures_do_not_pause_unrelated_work(self):
+        self.c.put('budget',30);self.c.put('initial_balance',30);self.c.put('consecutive_failures',3);self.c.db.commit()
+        job=self.claim(balance=30)['job']
+        self.c.action('/event',{'id':job['id'],'state':'plan_submitting','plan_call_id':str(uuid.uuid4())})
+        self.c.action('/event',{'id':job['id'],'state':'failed','error':'Provider failed'})
+        self.assertNotEqual(self.c.status()['phase'],'provider_paused')
+        self.assertIsNotNone(self.claim(balance=30)['job'])
     def test_second_browser_cannot_take_live_jobs(self):
         self.claim()
         response=self.claim(worker=str(uuid.uuid4()))

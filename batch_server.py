@@ -78,19 +78,23 @@ class Coordinator:
                     return {'phase':'another_browser_active','job':None}
                 self.put('browser_worker',worker)
                 self.put('latest_balance',balance);self.put('browser_seen',time.time())
+                # An uncertain paid request stays recorded and reserved, but never blocks
+                # unrelated songs or gets automatically submitted again.
+                self.db.execute("UPDATE jobs SET state='failed',error='Skipped interrupted request (not retried): ' || coalesce(error,''),updated_at=? WHERE state='needs_reconciliation'",(time.time(),))
+                if phase in {'needs_reconciliation','provider_paused'}:
+                    phase='generating';self.put('phase',phase)
                 if phase=='source_cooldown' and time.time()>=m.get('retry_at',0):
                     phase='generating';self.put('phase',phase)
                 if phase not in {'ready','generating','budget_exhausted'}:
                     self.db.commit();return {'phase':phase,'job':None}
-                if self.db.execute("SELECT count(*) FROM jobs WHERE state='needs_reconciliation'").fetchone()[0]:
-                    self.db.commit();return {'phase':'needs_reconciliation','job':None}
                 active=self.db.execute('SELECT count(*) FROM jobs WHERE state IN (%s)'%','.join('?'*len(ACTIVE)),tuple(ACTIVE)).fetchone()[0]
                 outstanding=self.db.execute('SELECT * FROM jobs WHERE state IN (%s) ORDER BY ordinal'%','.join('?'*len(ACTIVE)),tuple(ACTIVE)).fetchall()
                 for pending in outstanding:
                     if pending['id'] not in data.get('inflight',[]):
                         if pending['state'] in {'plan_submitting','render_submitting'}:
-                            self.db.execute("UPDATE jobs SET state='needs_reconciliation',error='Submission interrupted before job receipt' WHERE id=?",(pending['id'],))
-                            self.db.commit();return {'phase':'needs_reconciliation','job':None}
+                            self.db.execute("UPDATE jobs SET state='failed',error='Skipped interrupted submission before job receipt; not retried',updated_at=? WHERE id=?",(time.time(),pending['id']))
+                            active-=1
+                            continue
                         result=dict(pending)
                         result['task_id']=json.loads(result['analysis']).get('render_receipt',{}).get('task_id')
                         result['title']='Imagination '+pending['language'].upper()+' '+pending['id'].split(':')[-1]
@@ -127,6 +131,9 @@ class Coordinator:
                 row=self.db.execute('SELECT * FROM jobs WHERE id=?',(data['id'],)).fetchone()
                 if not row:raise ValueError('Unknown job')
                 state=data.get('state')
+                if state=='needs_reconciliation':
+                    state='failed'
+                    data={**data,'error':'Skipped interrupted request (not retried): '+str(data.get('error','Unknown outcome'))}
                 allowed={
                     'claimed':{'plan_submitting'},'plan_submitting':{'plan_accepted','failed','needs_reconciliation','rate_limited'},
                     'plan_accepted':{'plan_ready','failed','needs_reconciliation','rate_limited'},
@@ -174,7 +181,7 @@ class Coordinator:
                 m=self.meta()
                 if state=='failed':
                     failures=m.get('consecutive_failures',0)+1;self.put('consecutive_failures',failures)
-                    if failures>=3:self.put('phase','provider_paused')
+                    # Failures are per-song; continue with the next unique input.
                 elif state=='ready':self.put('consecutive_failures',0)
                 self.db.commit();return {'ok':True}
             raise ValueError('Unknown route')
